@@ -23,6 +23,7 @@ const InverterCatalog = (() => {
     { id: 'GoodWe',   label: 'GoodWe'   },
     { id: 'Solinteg', label: 'Solinteg' },
     { id: 'SolarEdge', label: 'SolarEdge' }, // re-offered 2026-11-17 (no per-panel surcharge)
+    { id: 'Growatt',  label: 'Growatt'  }, // added 2026-12-03
   ];
 
   const DEFAULT_INVERTER_ID = 'Sungrow';
