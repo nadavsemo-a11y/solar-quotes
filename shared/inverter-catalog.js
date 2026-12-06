@@ -26,7 +26,7 @@ const InverterCatalog = (() => {
     { id: 'Growatt',  label: 'Growatt'  }, // added 2026-12-03
   ];
 
-  const DEFAULT_INVERTER_ID = 'Sungrow';
+  const DEFAULT_INVERTER_ID = 'Solinteg'; // default since 2026-12-06 (was Sungrow)
 
   /** The manufacturers a NEW quote may use. Returns copies — callers cannot mutate the catalog. */
   function listInverters() {
