@@ -123,19 +123,34 @@ const ContentManager = (() => {
   // LOAD / SAVE
   // ══════════════════════════════════════════════════════════════════════
 
+  // SAVE FORMAT. Until 1.06.35.00 _mergeWithDefaults threw on the code-owned 'fixed' sections (they
+  // have no `blocks`), load() swallowed the error and returned DEFAULTS — so NO save ever took
+  // effect. Saves written before the fix are therefore unknown-age wording that was never shown;
+  // reviving them now would put stale text into quotes. Only stamped saves are read; an unstamped
+  // one is dropped once, on first read.
+  const SAVE_SCHEMA = 2;
+
+  /** A stored save, or null. Drops (and removes) a pre-fix, unstamped save. */
+  function _readSaved(key) {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    let data = null;
+    try { data = JSON.parse(raw); } catch { data = null; }
+    if (!data || data._schema !== SAVE_SCHEMA || !data.sections || !Array.isArray(data.sectionOrder)) {
+      localStorage.removeItem(key);
+      console.warn('ContentManager: dropped a saved content set from before the save fix (it was never applied)');
+      return null;
+    }
+    return data;
+  }
+
   /** Load content: session > saved defaults > hardcoded defaults */
   function load() {
     try {
-      const session = localStorage.getItem(SESSION_KEY);
-      if (session) {
-        const data = JSON.parse(session);
-        return _mergeWithDefaults(data);
-      }
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const data = JSON.parse(saved);
-        return _mergeWithDefaults(data);
-      }
+      const session = _readSaved(SESSION_KEY);
+      if (session) return _mergeWithDefaults(session);
+      const saved = _readSaved(STORAGE_KEY);
+      if (saved) return _mergeWithDefaults(saved);
     } catch (e) { console.warn('ContentManager: load error', e); }
     return deepClone(DEFAULTS);
   }
@@ -152,15 +167,19 @@ const ContentManager = (() => {
         }
       }
     }
-    // Add any missing blocks within existing sections
+    // Add any missing blocks within existing sections. A 'fixed' section has no blocks and its
+    // description / edit link are CODE-owned: they always come from DEFAULTS, never from a save.
     for (const [sectionId, section] of Object.entries(defaults.sections)) {
-      if (saved.sections[sectionId]) {
-        const existing = new Set(saved.sections[sectionId].blocks.map(b => b.id));
-        for (const block of section.blocks) {
-          if (!existing.has(block.id)) {
-            saved.sections[sectionId].blocks.push(deepClone(block));
-          }
-        }
+      const mine = saved.sections[sectionId];
+      if (!mine) continue;
+      if (section.type === 'fixed') {
+        saved.sections[sectionId] = { ...section, title: mine.title || section.title, enabled: mine.enabled !== false };
+        continue;
+      }
+      if (!Array.isArray(mine.blocks)) mine.blocks = [];
+      const existing = new Set(mine.blocks.map(b => b.id));
+      for (const block of (section.blocks || [])) {
+        if (!existing.has(block.id)) mine.blocks.push(deepClone(block));
       }
     }
     return saved;
@@ -168,14 +187,14 @@ const ContentManager = (() => {
 
   /** Save as persistent defaults */
   function saveDefaults(data) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...data, _schema: SAVE_SCHEMA }));
     // Also sync legacy key for backward compatibility
     _syncLegacyKey(data);
   }
 
   /** Save as session-only (one-time for current quote) */
   function saveSession(data) {
-    localStorage.setItem(SESSION_KEY, JSON.stringify(data));
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ ...data, _schema: SAVE_SCHEMA }));
   }
 
   /** Clear session overrides */
@@ -185,7 +204,7 @@ const ContentManager = (() => {
 
   /** Check if session overrides exist */
   function hasSession() {
-    return !!localStorage.getItem(SESSION_KEY);
+    return !!_readSaved(SESSION_KEY);
   }
 
   /** Reset to factory defaults */
