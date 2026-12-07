@@ -90,6 +90,7 @@ const CatalogClient = (() => {
       id: i.id, label: i.label, category: i.category, active: i.active !== false,
       defaultPrice: i.defaultPrice, customerToggleable: i.customerToggleable, order: i.order,
       builtIn: !!i.builtIn, legacy: !!i.legacy,
+      calcType: i.calcType || 'fixed',   // display only — toPublishItems drops it, the server owns it
     }));
   }
 
