@@ -60,6 +60,24 @@ h1 { text-align: center; color: #0A1628; margin-bottom: 6px; }
 .actions { position: sticky; bottom: 0; background: white; border-radius: 16px; padding: 16px 24px; box-shadow: 0 -4px 20px rgba(0,0,0,0.1); display: flex; gap: 12px; justify-content: center; align-items: center; margin-top: 20px; }
 .count-badge { font-size: 13px; color: #6B7280; }
 
+.item-card.archived { background: #f3f4f6; border-style: dashed; }
+.item-card.archived .item-label { color: #9ca3af; text-decoration: line-through; }
+.tag { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 1px 8px; margin-inline-start: 6px; vertical-align: middle; text-decoration: none; }
+.tag-builtin { background: #e0f2fe; color: #075985; }
+.tag-legacy { background: #fef3c7; color: #92400e; }
+.tag-archived { background: #e5e7eb; color: #374151; }
+.btn-archive { background: #fef3c7; color: #92400e; }
+.btn-archive:hover { background: #fde68a; }
+.btn-restore { background: #dcfce7; color: #166534; }
+.btn-restore:hover { background: #bbf7d0; }
+
+.banner { display: none; border-radius: 12px; padding: 12px 16px; margin: 0 auto 16px; max-width: 1100px; font-size: 14px; font-weight: 600; line-height: 1.5; }
+.banner.show { display: flex; gap: 12px; align-items: flex-start; }
+.banner .banner-text { flex: 1; white-space: pre-line; }
+.banner-draft { background: #fef9c3; border: 1.5px solid #facc15; color: #713f12; }
+.banner-error { background: #fee2e2; border: 1.5px solid #f87171; color: #7f1d1d; }
+.banner button { background: none; border: none; font-size: 16px; cursor: pointer; color: inherit; }
+
 .toast { position: fixed; bottom: 80px; left: 50%; transform: translateX(-50%); background: #0A1628; color: white; padding: 12px 24px; border-radius: 10px; font-size: 14px; font-weight: 700; display: none; z-index: 999; }
 .toast.show { display: block; animation: fadeInOut 2s ease; }
 @keyframes fadeInOut { 0% { opacity:0; } 15% { opacity:1; } 85% { opacity:1; } 100% { opacity:0; } }
@@ -68,7 +86,10 @@ h1 { text-align: center; color: #0A1628; margin-bottom: 6px; }
 <body>
 
 <h1>ניהול תוספות ושדרוגים</h1>
-<div class="subtitle">גרור פריטים בין העמודות או לחץ על החץ להעברה. הוסף והסר פריטים בחופשיות. <span style="font-size:10px;color:#94a3b8">(v3)</span></div>
+<div class="subtitle">גרור פריטים בין העמודות או לחץ על החץ להעברה. פריט מובנה מוציאים מההצעות בכפתור «לארכיון»; פריט שהוספת אפשר למחוק. שום שינוי לא נשמר עד הלחיצה על «פרסם גרסה חדשה».</div>
+
+<div class="banner banner-error" id="errorBanner"><div class="banner-text" id="errorText"></div><button type="button" onclick="hideError()" title="סגור">✕</button></div>
+<div class="banner banner-draft" id="draftBanner"><div class="banner-text">יש שינויים שעוד לא פורסמו. הם קיימים רק בדף הזה — רענון או סגירה ימחקו אותם. כדי שיחולו על ההצעות לחץ «פרסם גרסה חדשה».</div></div>
 
 <div class="columns">
   <!-- UPGRADES COLUMN -->
@@ -143,11 +164,12 @@ async function loadConfig() {
       (i.category === 'potential' ? config.potential : config.upgrades).push(i);
     }
     document.getElementById('versionBadge').textContent = cur.versionId;
+    setDirty(false);
     document.getElementById('btnImport').style.display = CatalogClient.readLegacyLocalCatalog() ? '' : 'none';
     render();
   } catch (e) {
     document.getElementById('versionBadge').textContent = 'טעינה נכשלה';
-    alert('טעינת הקטלוג נכשלה: ' + e.message);
+    showError('טעינת הקטלוג נכשלה: ' + e.message + '\nרענן את הדף כדי לנסות שוב.');
   }
 }
 
@@ -157,15 +179,18 @@ async function publishConfig() {
   try {
     const r = await CatalogClient.publish(baseVersionId, items);
     baseVersionId = r.versionId;
+    hideError();
+    setDirty(false);
     document.getElementById('versionBadge').textContent = r.versionId;
     showToast('פורסמה גרסה ' + r.versionId);
     await loadConfig();
   } catch (e) {
     if (e.status === 409) {
-      alert('הקטלוג עודכן על ידי משתמש אחר בינתיים (' + (e.body && e.body.currentVersionId) + ').\nהעריכות שלך לא נשמרו. הדף ייטען מחדש כדי שתוכל לבצע אותן על הגרסה העדכנית.');
+      const msg = 'הפרסום נכשל — הקטלוג עודכן בינתיים במקום אחר (' + (e.body && e.body.currentVersionId) + ').\nהשינויים שלך לא נשמרו. הדף נטען מחדש עם הגרסה העדכנית — בצע אותם שוב ופרסם.';
       await loadConfig();
+      showError(msg);
     } else {
-      alert('הפרסום נכשל: ' + e.message + (e.code ? ' [' + e.code + ']' : ''));
+      showError(publishErrorText(e));
     }
   }
 }
@@ -173,11 +198,16 @@ async function publishConfig() {
 function resetToDefaults() {
   if (!confirm('לאפס את הטיוטה לקטלוג הברירת-מחדל של הקוד? הפעולה אינה מפרסמת עד ללחיצה על "פרסם".')) return;
   const d = UpgradePricing.getDefaultCatalog();
+  // An archived item stays archived: a reset restores labels/prices/order, never re-offers an item
+  // the manager deliberately withdrew from new quotes.
+  const wasActive = new Map([...config.upgrades, ...config.potential].map(i => [i.id, i.active !== false]));
+  const activeOf = (id) => wasActive.has(id) ? wasActive.get(id) : true;
   config = {
-    upgrades:  (d.upgrades  || []).map(i => ({ ...i, category: 'upgrade',   active: true, customerToggleable: true })),
-    potential: (d.potential || []).map(i => ({ ...i, category: 'potential', active: true, customerToggleable: false })),
+    upgrades:  (d.upgrades  || []).map(i => ({ ...i, builtIn: true, legacy: !!i.legacy, category: 'upgrade',   active: activeOf(i.id), customerToggleable: true })),
+    potential: (d.potential || []).map(i => ({ ...i, builtIn: true, legacy: !!i.legacy, category: 'potential', active: activeOf(i.id), customerToggleable: false })),
   };
   render();
+  autoSave();
 }
 
 /**
@@ -207,7 +237,7 @@ async function importLegacy() {
     showToast('הייבוא הושלם — גרסה ' + r.versionId);
     await loadConfig();
   } catch (e) {
-    alert('הייבוא נכשל ולא פורסם דבר: ' + e.message + (e.code ? ' [' + e.code + ']' : ''));
+    showError('הייבוא נכשל ולא פורסם דבר.\n' + publishErrorText(e));
   }
 }
 
@@ -232,16 +262,32 @@ function renderList(category) {
     const otherCat = category === 'upgrades' ? 'potential' : 'upgrades';
     const moveLabel = category === 'upgrades' ? '← להוצאות' : 'לשדרוגים →';
     const priceText = item.calcType && item.calcType !== 'fixed' ? (item.note || 'חישוב אוטומטי') : `₪${(item.defaultPrice || 0).toLocaleString('he-IL')}`;
+    const archived = item.active === false;
+    if (archived) card.classList.add('archived');
+
+    const tags =
+      (item.builtIn ? '<span class="tag tag-builtin" title="מוגדר בקוד — לא ניתן למחיקה, רק לארכיון">מובנה</span>' : '') +
+      (item.legacy ? '<span class="tag tag-legacy" title="לא מוצע בהצעות חדשות; נשמר כדי שהצעות ישנות יוצגו נכון">הוצא ממכירה</span>' : '') +
+      (archived ? '<span class="tag tag-archived" title="לא מוצע בהצעות חדשות; הצעות קיימות לא משתנות">בארכיון</span>' : '');
+
+    // Built-ins can never leave a catalog (the server rejects it: builtin_missing), so they get an
+    // archive toggle (active:false) instead of ✕. Custom items keep ✕ and can also be archived.
+    const archiveBtn = archived
+      ? `<button class="btn-sm btn-restore" onclick="toggleActive('${category}', ${idx})" title="להחזיר להצעות חדשות">החזר</button>`
+      : `<button class="btn-sm btn-archive" onclick="toggleActive('${category}', ${idx})" title="להוציא מהצעות חדשות; הצעות קיימות לא משתנות">לארכיון</button>`;
+    const deleteBtn = item.builtIn ? '' : `<button class="btn-sm btn-delete" onclick="deleteItem('${category}', ${idx})" title="מחיקה (תחול רק אחרי פרסום)">✕</button>`;
+    const moveBtn = moveLocked(item) ? '' : `<button class="btn-sm btn-move" onclick="moveItem('${category}', ${idx})">${moveLabel}</button>`;
 
     card.innerHTML = `
       <div class="drag-handle">⠿</div>
       <div class="item-info">
-        <div class="item-label">${item.label}</div>
-        <div class="item-price">${priceText} | מזהה: ${item.id}</div>
+        <div class="item-label">${escapeHtml(item.label)}${tags}</div>
+        <div class="item-price">${escapeHtml(priceText)} | מזהה: ${escapeHtml(item.id)}</div>
       </div>
       <div class="item-actions">
-        <button class="btn-sm btn-move" onclick="moveItem('${category}', ${idx})">${moveLabel}</button>
-        <button class="btn-sm btn-delete" onclick="deleteItem('${category}', ${idx})">✕</button>
+        ${moveBtn}
+        ${archiveBtn}
+        ${deleteBtn}
       </div>
     `;
 
@@ -264,14 +310,20 @@ function renderList(category) {
 }
 
 function updateCount() {
-  const u = config.upgrades.length;
-  const p = config.potential.length;
-  document.getElementById('countBadge').textContent = `${u} שדרוגים | ${p} הוצאות פוטנציאליות`;
+  const live = (list) => list.filter(i => i.active !== false && !i.legacy).length;
+  const all = config.upgrades.length + config.potential.length;
+  const hidden = all - live(config.upgrades) - live(config.potential);
+  document.getElementById('countBadge').textContent =
+    `${live(config.upgrades)} שדרוגים | ${live(config.potential)} הוצאות פוטנציאליות` + (hidden ? ` | ${hidden} לא מוצעים` : '');
 }
 
 // ═══════ ACTIONS ═══════
+/** A built-in with a computed price (batteries, premium, SolarEdge) is pinned to its column by the server. */
+function moveLocked(item) { return !!item.builtIn && !!item.calcType && item.calcType !== 'fixed'; }
+
 function moveItem(fromCategory, index) {
   const toCategory = fromCategory === 'upgrades' ? 'potential' : 'upgrades';
+  if (moveLocked(config[fromCategory][index])) { showError('פריט מובנה עם מחיר מחושב לא ניתן להעברה בין העמודות.'); return; }
   const item = config[fromCategory].splice(index, 1)[0];
   config[toCategory].push(item);
   render();
@@ -280,11 +332,24 @@ function moveItem(fromCategory, index) {
 
 function deleteItem(category, index) {
   const item = config[category][index];
-  if (confirm(`למחוק את "${item.label}"?`)) {
+  if (item.builtIn) {           // defence in depth: the button is not rendered for built-ins
+    showError(`"${item.label}" הוא פריט מובנה ולא ניתן למחוק אותו. השתמש ב«לארכיון» כדי להוציא אותו מהצעות חדשות.`);
+    return;
+  }
+  if (confirm(`למחוק את "${item.label}"?\n\nהמחיקה תחול רק אחרי לחיצה על «פרסם גרסה חדשה».\nאם רק רוצים להפסיק להציע אותו — עדיף «לארכיון» (אפשר להחזיר).`)) {
     config[category].splice(index, 1);
     render();
     autoSave();
   }
+}
+
+/** Archive (active:false) or restore an item. Archived items are not offered on new quotes. */
+function toggleActive(category, index) {
+  const item = config[category][index];
+  item.active = item.active === false;
+  render();
+  autoSave();
+  showToast(item.active ? `"${item.label}" יוחזר להצעות — לחץ «פרסם» כדי להחיל` : `"${item.label}" יועבר לארכיון — לחץ «פרסם» כדי להחיל`);
 }
 
 async function addItem(category) {
@@ -304,13 +369,68 @@ async function addItem(category) {
     });
     labelInput.value = ''; if (priceInput) priceInput.value = '';
     render();
+    autoSave();
     showToast('נוסף "' + label + '" — לחץ "פרסם גרסה חדשה" כדי להחיל');
   } catch (e) { alert('הוספת הפריט נכשלה: ' + e.message); }
 }
 
 // Edits are a LOCAL DRAFT until publishConfig(). There is no autosave: a catalog version is
 // immutable and auditable, so writing one per keystroke would be wrong.
-function autoSave() { document.getElementById('versionBadge').textContent = (baseVersionId || '') + ' • טיוטה לא מפורסמת'; }
+function autoSave() { setDirty(true); }
+
+let dirty = false;
+function setDirty(on) {
+  dirty = !!on;
+  document.getElementById('draftBanner').classList.toggle('show', dirty);
+  document.getElementById('versionBadge').textContent = (baseVersionId || '') + (dirty ? ' • טיוטה לא מפורסמת' : '');
+}
+// A refresh or close throws the draft away; say so before it happens.
+window.addEventListener('beforeunload', (e) => {
+  if (!dirty) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
+
+function showError(text) {
+  document.getElementById('errorText').textContent = text;
+  document.getElementById('errorBanner').classList.add('show');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function hideError() { document.getElementById('errorBanner').classList.remove('show'); }
+
+/** The server's validation codes (shared/extras-catalog.js), in words the manager can act on. */
+function publishErrorText(e) {
+  // The registry answers 422 { error: <code>, detail, field: { id } } (solar-quote/extras-catalog-registry-do.js).
+  const id = e.body && ((e.body.field && e.body.field.id) || e.body.id);
+  const who = id ? ` ("${labelOf(id)}")` : '';
+  const map = {
+    builtin_missing: `פריט מובנה${who} לא ניתן למחיקה — הוא נדרש כדי שהצעות ישנות יוצגו נכון. רענן את הדף והשתמש ב«לארכיון» במקום ✕.`,
+    builtin_category_locked: `פריט מובנה עם מחיר מחושב${who} לא ניתן להעברה בין שדרוגים להוצאות.`,
+    label_empty: `לאחד הפריטים${who} אין שם.`,
+    label_too_long: `שם הפריט${who} ארוך מדי.`,
+    label_html: `שם הפריט${who} מכיל תווים אסורים (< או >).`,
+    label_control_chars: `שם הפריט${who} מכיל תווים לא חוקיים.`,
+    price_negative: `מחיר הפריט${who} שלילי.`,
+    price_not_integer: `מחיר הפריט${who} חייב להיות מספר שלם.`,
+    price_not_finite: `מחיר הפריט${who} אינו מספר.`,
+    price_out_of_range: `מחיר הפריט${who} גבוה מדי.`,
+    id_duplicate: `הפריט${who} מופיע פעמיים.`,
+    items_empty: 'אי אפשר לפרסם קטלוג ריק.',
+    items_too_many: 'יש יותר מדי פריטים בקטלוג.',
+    unauthorized: 'אין הרשאה — צריך להיות מחובר דרך s-a.gs/portal/extras.',
+    forbidden: 'למשתמש הזה אין הרשאה לפרסם גרסת קטלוג (נדרשת הרשאת מנהל).',
+  };
+  const base = map[e.code] || ('הפרסום נכשל: ' + e.message);
+  return 'הפרסום נכשל — לא נוצרה גרסה חדשה והשינויים עדיין לא חלים.\n' + base + (e.code ? `  [${e.code}]` : '');
+}
+function labelOf(id) {
+  const d = UpgradePricing.getDefaultCatalog();   // a removed built-in is no longer in the draft
+  const it = [...config.upgrades, ...config.potential, ...(d.upgrades || []), ...(d.potential || [])].find(i => i.id === id);
+  return it ? it.label : id;
+}
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
 
 // ═══════ DRAG & DROP ═══════
 ['upgrades', 'potential'].forEach(cat => {
@@ -321,6 +441,7 @@ function autoSave() { document.getElementById('versionBadge').textContent = (bas
     e.preventDefault();
     dropZone.style.background = '';
     if (dragItem && dragItem.category !== cat) {
+      if (moveLocked(config[dragItem.category][dragItem.index])) { showError('פריט מובנה עם מחיר מחושב לא ניתן להעברה בין העמודות.'); return; }
       const item = config[dragItem.category].splice(dragItem.index, 1)[0];
       config[cat].push(item);
       render();
@@ -341,5 +462,6 @@ function showToast(msg) {
 // ═══════ INIT ═══════
 loadConfig();
 </script>
+<div id="app-version" style="position:fixed;bottom:8px;right:12px;font-size:10px;color:rgba(0,0,0,0.25);letter-spacing:0.3px;z-index:9999;pointer-events:none;font-family:'Segoe UI',sans-serif">Version 1.06.34.00</div>
 </body>
 </html>
