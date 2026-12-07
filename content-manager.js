@@ -74,7 +74,7 @@ const ContentManager = (() => {
         enabled: true,
         fixedKey: 'upgrades-section',
         description: 'רשימת השדרוגים שהלקוח יכול לבחור (toggle)',
-        editLink: 'extras-manager.html',
+        editLink: 'https://s-a.gs/portal/extras',  // absolute: a relative link resolved against the injected <base> and opened the un-gated Pages copy
         editLabel: 'ניהול שדרוגים והוצאות',
       },
 
@@ -93,7 +93,7 @@ const ContentManager = (() => {
         enabled: true,
         fixedKey: 'potential-costs',
         description: 'טבלת הוצאות שעשויות לחול — לידיעה בלבד, לא כלולות במחיר',
-        editLink: 'extras-manager.html',
+        editLink: 'https://s-a.gs/portal/extras',  // absolute: a relative link resolved against the injected <base> and opened the un-gated Pages copy
         editLabel: 'ניהול שדרוגים והוצאות',
       },
 
