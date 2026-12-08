@@ -94,6 +94,29 @@ const CatalogClient = (() => {
     }));
   }
 
+  /**
+   * A built-in with a computed price (batteries, premium panels, the SolarEdge surcharge) is pinned
+   * to its column — the server refuses the move (builtin_category_locked). Everything else may move.
+   */
+  function canMove(item) { return !(item && item.builtIn && item.calcType && item.calcType !== 'fixed'); }
+
+  /**
+   * The draft item as it is after moving it to the `upgrades` or `potential` column. The CATEGORY is
+   * what gets published, so it changes with the column; the toggle policy follows it: a potential
+   * cost is never customer-toggleable, and an item becoming an upgrade is offered as a choice.
+   */
+  function moveDraftItem(item, toColumn) {
+    if (!canMove(item)) throw Object.assign(new Error('builtin_category_locked'), { code: 'builtin_category_locked' });
+    const category = toColumn === 'potential' ? 'potential' : 'upgrade';
+    if (item.category === category) return item;
+    return { ...item, category, customerToggleable: category === 'upgrade' };
+  }
+
+  /** What a publication answer means for the manager: the version, and whether Monday lagged. */
+  function publishOutcome(r) {
+    return { versionId: r && r.versionId, mondayFailed: !!(r && r.mondaySync && r.mondaySync.ok === false) };
+  }
+
   /** The exact payload shape /q/catalog/publish expects (drops UI-only fields). */
   function toPublishItems(draftItems) {
     return draftItems.map((i, idx) => ({
@@ -151,7 +174,7 @@ const CatalogClient = (() => {
   return {
     LEGACY_LOCAL_KEY,
     loadCurrent, loadVersion, mintId, publish,
-    toDraftItems, toPublishItems,
+    toDraftItems, toPublishItems, canMove, moveDraftItem, publishOutcome,
     readLegacyLocalCatalog, diffLegacyAgainst, clearLegacyLocalCatalog,
   };
 })();
