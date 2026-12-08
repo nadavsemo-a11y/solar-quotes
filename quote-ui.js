@@ -1101,14 +1101,6 @@ class QuoteUI {
       return false;
     }
 
-    // A duplicated quote carrying sold items the current catalog no longer has must be reviewed,
-    // not silently issued without them.
-    if (this._rebaseReview && this._rebaseReview.length) {
-      EmailService?.showToast?.('יש לטפל בפריטים שלא הועברו מההצעה המקורית לפני ההפקה', true);
-      document.getElementById('rebase-notice')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      return false;
-    }
-
     const result = QuoteValidation.validateNewQuote({
       roofArea: document.getElementById('roofArea')?.value,
       inverter: this._selectedInverter(),
@@ -1687,21 +1679,6 @@ ${url}`;
   }
 
   /**
-   * Tells the salesperson when a duplicated quote carried an upgrade that is no longer sold.
-   * The old quote keeps it; the new one cannot, and saying so beats a silent price drop.
-   */
-  _noticeWithdrawnUpgrades(extras) {
-    if (!extras) return;
-    const cfg = this._getExtrasConfig();
-    const withdrawn = UpgradePricing.flattenCatalog(cfg)
-      .filter(i => i.legacy && extras[i.id] && extras[i.id].checked)
-      .map(i => i.label);
-    if (withdrawn.length && EmailService?.showToast) {
-      EmailService.showToast(`⚠️ ${withdrawn.join(', ')} — אינו זמין להצעות חדשות והוסר מההצעה`, true);
-    }
-  }
-
-  /**
    * Restores extras checkboxes + prices from saved state.
    * `authoring` — the DOM becomes a draft the seller will save, so an explicit 0 is restored.
    * Otherwise (a historical read, e.g. the #q= client view) the historical rule stands: a numeric 0
@@ -1732,44 +1709,37 @@ ${url}`;
   // Rebasing is deterministic and never guesses:
   //   • ids present in both       → selection and any per-quote price are carried over
   //   • new in the current catalog→ offered at today's default, unselected
-  //   • in the source but gone    → surfaced for REVIEW, never silently dropped and never remapped
-  //     onto a different id (which is how a "similar" upgrade would quietly change what was sold)
+  //   • in the source but gone    → simply left out of the new draft, without a warning and without
+  //     blocking the issue (owner decision 2026-12-08: upgrades are added and removed all the time).
+  //     Never remapped onto a different id, which would quietly change what is offered.
   // ══════════════════════════════════════════════════════════════════════
 
   /**
    * Rebase a duplicated quote's extras onto the current catalog.
-   * `state` is the SOURCE quote's state (schema 1 or 2). Returns nothing; it drives the DOM and
-   * reports unmatched items to the seller. `authoring` as in _restoreExtrasState: only a new draft
-   * reads a legacy stored 0 as the explicit zero.
+   * `state` is the SOURCE quote's state (schema 1 or 2). Returns nothing; it drives the DOM.
+   * `authoring` as in _restoreExtrasState: only a new draft reads a legacy stored 0 as the
+   * explicit zero.
    */
   _rebaseOntoCatalog(state, { authoring = false } = {}) {
     if (!this._catalog) { this._pendingRebase = { state, authoring }; return; }
 
-    // Schema 2 carries labels in its own snapshot; schema 1 has only `extras` ids and no labels.
     const snap = state.pricingSnapshot;
     const sourceItems = snap && Array.isArray(snap.items)
       ? snap.items
-          // Quote-local lines are NOT catalog items and are never expected to be found in one.
-          // They are carried by _restoreQuoteLocalItems instead, so listing them here would report
-          // every one-time upgrade as "missing from the catalog" — a warning about nothing.
+          // Quote-local lines are NOT catalog items; _restoreQuoteLocalItems carries them.
           .filter(i => i.scope !== 'quote')
-          .map(i => ({ id: i.id, label: i.label, checked: i.checked, price: i.amount, calcType: i.calcType }))
+          .map(i => ({ id: i.id, checked: i.checked, price: i.amount }))
       : Object.entries(UpgradePricing.migrateExtrasSelections(state, { authoring }) || state.extras || {})
           .map(([id, v]) => ({
-            id, label: null, checked: !!(v && v.checked),
+            id, checked: !!(v && v.checked),
             price: authoring ? UpgradePricing.serializeSelectionPrice(v && v.price) : ((v && v.price) || ''),
           }));
 
     const known = new Map(this._catalog.items.map(i => [i.id, i]));
-    const carried = [], unmatched = [];
 
     for (const src of sourceItems) {
       const cur = known.get(src.id);
-      if (!cur || cur.active === false) {
-        if (src.checked) unmatched.push(src);   // only a SOLD item is worth stopping the seller for
-        continue;
-      }
-      carried.push(src);
+      if (!cur || cur.active === false) continue;   // removed from the catalog → not carried over
       const chk = document.getElementById('chk-' + src.id);
       if (chk) chk.checked = !!src.checked;
       // A computed item (batteries/premium) re-derives from the form; only fixed prices carry over.
@@ -1788,30 +1758,7 @@ ${url}`;
       if (chk) chk.checked = false;
     }
 
-    this._rebaseReview = unmatched;
-    this._renderRebaseNotice(unmatched);
     this._updatePreview();
-  }
-
-  /**
-   * Tell the seller, in the UI, exactly which sold items could not be carried over. A legacy quote
-   * whose custom upgrade only ever existed in a browser has no recoverable label — the truncated
-   * slug inside the id is shown as-is and explicitly NOT presented as the item's name, because
-   * inventing a customer-visible label from a slug is how wrong text reaches a legal document.
-   */
-  _renderRebaseNotice(unmatched) {
-    const el = document.getElementById('rebase-notice');
-    if (!el) return;
-    if (!unmatched || !unmatched.length) { el.style.display = 'none'; el.innerHTML = ''; return; }
-    const rows = unmatched.map(u => {
-      const shown = u.label ? this._escapeHtml(u.label) : `<code>${this._escapeHtml(u.id)}</code> (השם המקורי אינו קיים בשרת)`;
-      const price = UpgradePricing.hasSelectionPrice(u.price) ? ` — ${this._escapeHtml(UpgradePricing.formatLinePrice(u))}` : '';
-      return `<li>${shown}${price}</li>`;
-    }).join('');
-    el.innerHTML = `<div style="font-weight:700;margin-bottom:6px">⚠ פריטים מההצעה המקורית שאינם בקטלוג הנוכחי</div>
-      <div style="font-size:12px;margin-bottom:8px">הם <b>לא</b> הועברו להצעה החדשה. הוסף אותם לקטלוג במנהל השדרוגים, או המשך בלעדיהם.</div>
-      <ul style="margin:0;padding-inline-start:18px;font-size:12px">${rows}</ul>`;
-    el.style.display = 'block';
   }
 
   _escapeHtml(s) {
@@ -1914,7 +1861,7 @@ ${url}`;
     this._restoreInverter(s);
     // extras — restore, then REBASE onto the current catalog. _restoreExtrasState only replays the
     // saved selections onto whatever checkboxes exist; _rebaseOntoCatalog is what decides which of
-    // them the current catalog still offers and surfaces the ones it does not. (If the catalog is
+    // them the current catalog still offers and leaves out the ones it does not. (If the catalog is
     // still loading, the rebase is queued and runs when init()'s load resolves.)
     // ORDER MATTERS. The quote-local items go into the model FIRST, because _renderExtrasUI()
     // rebuilds the whole extras block from it — including their rows — and would otherwise discard
@@ -1931,7 +1878,6 @@ ${url}`;
     this._restoreQuoteLocalItems(s.quoteLocalItems, !this._loadingAsDuplicate);
     this._renderExtrasUI();
     this._restoreExtrasState(migrated, { authoring });
-    this._noticeWithdrawnUpgrades(migrated);
     this._rebaseOntoCatalog(s, { authoring });
     this._restoreDealState(s);
     // Store digital signature preference for client mode
