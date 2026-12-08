@@ -173,17 +173,30 @@ async function loadConfig() {
   }
 }
 
+/** The publication stands even when Monday did not follow; say so distinctly, never as success. */
+function reportPublished(r, what) {
+  const o = CatalogClient.publishOutcome(r);
+  if (o.mondayFailed) {
+    showError(what + ' — גרסה ' + o.versionId + ' פורסמה ותקפה, אך עדכון עמודות Monday נכשל.\nיש להריץ סנכרון חוזר לפני שהפריטים החדשים יופיעו בלוח הפרויקטים.');
+  } else {
+    hideError();
+    showToast(what + ' — גרסה ' + o.versionId);
+  }
+}
+
 /** Publish the draft as the next immutable version. Edits are local until this is pressed. */
 async function publishConfig() {
+  // A draft with no base (the catalog never loaded) cannot be published: the server would refuse
+  // it, and publishing it would replace a catalog nobody on this page has seen.
+  if (!baseVersionId) { showError('הקטלוג לא נטען, ולכן אין גרסה שהטיוטה נגזרה ממנה. רענן את הדף לפני פרסום.'); return; }
   const items = CatalogClient.toPublishItems([...config.upgrades, ...config.potential]);
   try {
     const r = await CatalogClient.publish(baseVersionId, items);
     baseVersionId = r.versionId;
-    hideError();
     setDirty(false);
     document.getElementById('versionBadge').textContent = r.versionId;
-    showToast('פורסמה גרסה ' + r.versionId);
     await loadConfig();
+    reportPublished(r, 'הפרסום הצליח');
   } catch (e) {
     if (e.status === 409) {
       const msg = 'הפרסום נכשל — הקטלוג עודכן בינתיים במקום אחר (' + (e.body && e.body.currentVersionId) + ').\nהשינויים שלך לא נשמרו. הדף נטען מחדש עם הגרסה העדכנית — בצע אותם שוב ופרסם.';
@@ -216,6 +229,9 @@ function resetToDefaults() {
  * record is one browser is precisely the data this whole change exists to stop losing.
  */
 async function importLegacy() {
+  // The import publishes from the SERVER's current version; an unpublished draft on this page would
+  // be thrown away without a word. Publish or discard it first.
+  if (dirty) { showError('יש בדף טיוטה שלא פורסמה. פרסם אותה (או רענן כדי לבטל) לפני ייבוא הקטלוג המקומי.'); return; }
   const legacy = CatalogClient.readLegacyLocalCatalog();
   if (!legacy) { alert('לא נמצא קטלוג מקומי ישן בדפדפן הזה.'); return; }
   const cur = await CatalogClient.loadCurrent(true);
@@ -234,8 +250,8 @@ async function importLegacy() {
     const r = await CatalogClient.publish(cur.versionId, CatalogClient.toPublishItems([...merged.values()]), 'one-time import of a browser-local catalog');
     CatalogClient.clearLegacyLocalCatalog();
     document.getElementById('btnImport').style.display = 'none';
-    showToast('הייבוא הושלם — גרסה ' + r.versionId);
     await loadConfig();
+    reportPublished(r, 'הייבוא הושלם');
   } catch (e) {
     showError('הייבוא נכשל ולא פורסם דבר.\n' + publishErrorText(e));
   }
@@ -276,7 +292,7 @@ function renderList(category) {
       ? `<button class="btn-sm btn-restore" onclick="toggleActive('${category}', ${idx})" title="להחזיר להצעות חדשות">החזר</button>`
       : `<button class="btn-sm btn-archive" onclick="toggleActive('${category}', ${idx})" title="להוציא מהצעות חדשות; הצעות קיימות לא משתנות">לארכיון</button>`;
     const deleteBtn = item.builtIn ? '' : `<button class="btn-sm btn-delete" onclick="deleteItem('${category}', ${idx})" title="מחיקה (תחול רק אחרי פרסום)">✕</button>`;
-    const moveBtn = moveLocked(item) ? '' : `<button class="btn-sm btn-move" onclick="moveItem('${category}', ${idx})">${moveLabel}</button>`;
+    const moveBtn = !CatalogClient.canMove(item) ? '' : `<button class="btn-sm btn-move" onclick="moveItem('${category}', ${idx})">${moveLabel}</button>`;
 
     card.innerHTML = `
       <div class="drag-handle">⠿</div>
@@ -318,16 +334,23 @@ function updateCount() {
 }
 
 // ═══════ ACTIONS ═══════
-/** A built-in with a computed price (batteries, premium, SolarEdge) is pinned to its column by the server. */
-function moveLocked(item) { return !!item.builtIn && !!item.calcType && item.calcType !== 'fixed'; }
-
-function moveItem(fromCategory, index) {
-  const toCategory = fromCategory === 'upgrades' ? 'potential' : 'upgrades';
-  if (moveLocked(config[fromCategory][index])) { showError('פריט מובנה עם מחיר מחושב לא ניתן להעברה בין העמודות.'); return; }
-  const item = config[fromCategory].splice(index, 1)[0];
-  config[toCategory].push(item);
+/**
+ * Move an item to the other column — the ONE path for the move button and for drag-and-drop. The
+ * item's category (what is published) changes with it, under the category lock and toggle policy of
+ * CatalogClient.moveDraftItem.
+ */
+function moveTo(fromCategory, index, toCategory) {
+  if (fromCategory === toCategory) return;
+  const item = config[fromCategory][index];
+  if (!CatalogClient.canMove(item)) { showError('פריט מובנה עם מחיר מחושב לא ניתן להעברה בין העמודות.'); return; }
+  config[fromCategory].splice(index, 1);
+  config[toCategory].push(CatalogClient.moveDraftItem(item, toCategory));
   render();
   autoSave();
+}
+
+function moveItem(fromCategory, index) {
+  moveTo(fromCategory, index, fromCategory === 'upgrades' ? 'potential' : 'upgrades');
 }
 
 function deleteItem(category, index) {
@@ -440,13 +463,7 @@ function escapeHtml(s) {
   dropZone.addEventListener('drop', e => {
     e.preventDefault();
     dropZone.style.background = '';
-    if (dragItem && dragItem.category !== cat) {
-      if (moveLocked(config[dragItem.category][dragItem.index])) { showError('פריט מובנה עם מחיר מחושב לא ניתן להעברה בין העמודות.'); return; }
-      const item = config[dragItem.category].splice(dragItem.index, 1)[0];
-      config[cat].push(item);
-      render();
-      autoSave();
-    }
+    if (dragItem) moveTo(dragItem.category, dragItem.index, cat);
   });
 });
 
@@ -462,6 +479,6 @@ function showToast(msg) {
 // ═══════ INIT ═══════
 loadConfig();
 </script>
-<div id="app-version" style="position:fixed;bottom:8px;right:12px;font-size:10px;color:rgba(0,0,0,0.25);letter-spacing:0.3px;z-index:9999;pointer-events:none;font-family:'Segoe UI',sans-serif">Version 1.06.34.00</div>
+<div id="app-version" style="position:fixed;bottom:8px;right:12px;font-size:10px;color:rgba(0,0,0,0.25);letter-spacing:0.3px;z-index:9999;pointer-events:none;font-family:'Segoe UI',sans-serif">Version 1.06.37.00</div>
 </body>
 </html>
