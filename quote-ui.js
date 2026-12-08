@@ -180,33 +180,48 @@ class QuoteUI {
     // The extras UI is built from the SERVER catalog, so it is rendered again once the async load
     // finishes. The first (empty) render keeps the DOM consistent for the listeners bound below.
     this._renderExtrasUI();
-    this._loadCatalog().then(() => {
-      this._renderExtrasUI();
-      this._renderCatalogState();
-      this._updatePreview();
-      // A quote being duplicated cannot be rebased until the catalog is known.
-      if (this._pendingRebase) {
-        const { state, authoring } = this._pendingRebase;
-        this._pendingRebase = null;
-        this._rebaseOntoCatalog(state, { authoring });
-      }
-    });
+    this._loadCatalog().then(() => this._afterCatalogLoad());
     this._initCitySearch();
     // Tariff override listeners must register BEFORE the generic input listener
     // so that _tariffState is up-to-date when _updatePreview runs.
     this._initTariffOverride();
     this._bindInputListeners();
-    this._initBatteryValidation();
     this._updatePanelCount();
     this._updatePreview();
     this.signature.init();
     this._tryLoadFromUrl();
   }
 
-  /** Dynamically build the extras checkboxes from the central catalog (see _getExtrasConfig). */
-  _renderExtrasUI() {
+  /**
+   * After every catalog load (the first one and each "נסה שוב"): rebuild the rows, then apply a
+   * loaded or duplicated quote that arrived while the catalog was still unknown.
+   */
+  _afterCatalogLoad() {
+    this._renderExtrasUI();
+    this._renderCatalogState();
+    if (this._catalog && this._pendingExtras) {
+      const { state, authoring } = this._pendingExtras;
+      this._pendingExtras = null;
+      this._applyExtrasFromState(state, { authoring });
+    }
+    this._updatePreview();
+  }
+
+  /**
+   * Dynamically build the extras rows from the central catalog (see _getExtrasConfig).
+   * Rebuilding replaces every row element, so what the seller has set on the rows — ticks, prices
+   * typed by hand, gifts, the battery quantity, the EV model — is captured first and replayed onto
+   * the rows that still exist, and the battery row is wired again. `fresh` starts from the catalog
+   * defaults instead: used when a quote is loaded, which brings its own values.
+   */
+  _renderExtrasUI({ fresh = false } = {}) {
     const container = document.getElementById('extras-dynamic-container');
     if (!container) return;
+    let kept = fresh ? null : this._captureExtrasRows();
+    // A render while the catalog is unavailable has no rows to replay onto; the seller's choices
+    // are held until the catalog is back instead of being lost with the rows.
+    if (kept && !kept.rows.size && this._heldRows) kept = this._heldRows;
+    this._heldRows = !fresh && !this._catalog && kept && kept.rows.size ? kept : null;
     const cfg = this._getExtrasConfig();
     let html = '';
 
@@ -234,6 +249,62 @@ class QuoteUI {
     html += this._renderQuoteLocalSection();
 
     container.innerHTML = html;
+    if (kept) this._replayExtrasRows(kept);
+    this._bindBatteryRow({ sync: !fresh });
+  }
+
+  /** What the seller has set on the catalog rows now on screen, by item id. */
+  _captureExtrasRows() {
+    const rows = new Map();
+    const localKeys = new Set(this._quoteLocalItems.map(i => i.key));
+    document.querySelectorAll('#extras-dynamic-container input.extra-checkbox[id^="chk-"]').forEach((chk) => {
+      const id = chk.id.slice('chk-'.length);
+      if (localKeys.has(id)) return;                  // quote-local rows are rebuilt from the model
+      const price = document.getElementById('price-' + id);
+      const gift = document.getElementById('gift-' + id);
+      rows.set(id, {
+        checked: !!chk.checked,
+        price: price ? { value: price.value, userOverride: price.dataset.userOverride, giftValue: price.dataset.giftValue, readOnly: !!price.readOnly } : null,
+        gift: gift ? !!gift.checked : false,
+      });
+    });
+    const qty = document.getElementById('battQtySelect');
+    const ev = document.getElementById('evModel');
+    return { rows, battQty: qty ? qty.value : null, evModel: ev ? ev.value : null };
+  }
+
+  /** Replays a capture onto freshly rendered rows. An item no longer rendered is simply gone. */
+  _replayExtrasRows(kept) {
+    for (const [id, row] of kept.rows) {
+      const chk = document.getElementById('chk-' + id);
+      if (!chk) continue;
+      chk.checked = row.checked;
+      const price = document.getElementById('price-' + id);
+      if (price && row.price) {
+        price.value = row.price.value;
+        price.readOnly = row.price.readOnly;
+        if (row.price.userOverride) price.dataset.userOverride = row.price.userOverride;
+        if (row.price.giftValue) price.dataset.giftValue = row.price.giftValue;
+      }
+      const gift = document.getElementById('gift-' + id);
+      if (gift) gift.checked = row.gift;
+    }
+    this._setBatteryQuantity(kept.battQty);
+    const ev = document.getElementById('evModel');
+    if (ev && kept.evModel != null) ev.value = kept.evModel;
+  }
+
+  /** Shows `qty` in the battery quantity select (adding the option when it is above the list). */
+  _setBatteryQuantity(qty) {
+    const sel = document.getElementById('battQtySelect');
+    const n = parseInt(qty, 10);
+    if (!sel || !(n >= 2)) return;
+    if (![...sel.options].some(o => o.value === String(n))) {
+      const opt = document.createElement('option');
+      opt.value = String(n); opt.textContent = String(n);
+      sel.appendChild(opt);
+    }
+    sel.value = String(n);
   }
 
   // ══════════════════════════════════════════════════════════════════════
@@ -366,10 +437,8 @@ class QuoteUI {
     if (!form) return;
     if (!this._catalog) return this._quoteLocalMsg('הקטלוג אינו זמין — לא ניתן לפרסם תוספת קבועה', true);
     this._quoteLocalMsg('מפרסם גרסת קטלוג חדשה…', false);
-    // Publishing rebuilds the checkboxes from a NEW catalog version, which would reset them to
-    // their HTML defaults. Capture what the seller has ticked and replay it, so adding a product
-    // never silently changes the deal that is open on screen.
-    const preserved = this._buildExtrasState();
+    // Publishing rebuilds the rows from a NEW catalog version; _renderExtrasUI keeps what the seller
+    // has set on them, so adding a product never silently changes the deal that is open on screen.
     try {
       const id = await CatalogClient.mintId(form.label);
       const items = this._catalog.items.map(i => ({
@@ -386,7 +455,6 @@ class QuoteUI {
       await this._loadCatalog();
       this._renderExtrasUI();
       this._renderCatalogState();
-      this._restoreExtrasState(preserved);
       const chk = document.getElementById('chk-' + id);
       if (chk) chk.checked = true;          // the seller just created it FOR this quote
       this._updatePreview();
@@ -488,7 +556,7 @@ class QuoteUI {
     if (isBattery) {
       rightHtml = `<div style="display:flex;align-items:center;gap:8px">
         <span style="font-size:12px;color:var(--gray)">כמות:</span>
-        <select id="battQtySelect" onchange="document.getElementById('batteries').value=this.value;updatePreview()" style="padding:5px 8px;border:1.5px solid var(--border);border-radius:7px;font-size:13px;font-weight:700;font-family:inherit">
+        <select id="battQtySelect" style="padding:5px 8px;border:1.5px solid var(--border);border-radius:7px;font-size:13px;font-weight:700;font-family:inherit">
           <option value="2" selected>2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option>
         </select>
         <span style="font-size:11px;color:var(--gray)">(מינ' 2 × 5 קו"ט)</span>
@@ -587,29 +655,24 @@ class QuoteUI {
     if (el && el.dataset) el.dataset.userOverride = '1';
   }
 
-  _initBatteryValidation() {
-    // Battery quantity is now driven by the upgrade checkbox + qty select
+  /**
+   * The hidden `batteries` count follows the battery row: its tick and its quantity. The row is a
+   * new element after every render, so this runs after every render (it used to run once at init,
+   * before the catalog rows existed, and left the count unsynced).
+   */
+  _bindBatteryRow({ sync = true } = {}) {
     const battEl = document.getElementById('batteries');
     const chk = document.getElementById('chk-batteries');
     const qtySelect = document.getElementById('battQtySelect');
-    if (!battEl) return;
-
-    // Sync hidden batteries field from checkbox + qty
-    const syncBatt = () => {
-      if (chk && !chk.checked) {
-        battEl.value = 0;
-      } else if (qtySelect) {
-        battEl.value = qtySelect.value;
-      }
-      this._updatePreview();
-    };
-    if (chk) chk.addEventListener('change', syncBatt);
-    if (qtySelect) qtySelect.addEventListener('change', syncBatt);
-
-    // Initialize: if checkbox is checked, set default qty
-    if (chk && chk.checked && qtySelect) {
-      battEl.value = qtySelect.value;
+    if (!battEl || !chk) return;
+    const syncCount = () => { battEl.value = chk.checked && qtySelect ? qtySelect.value : 0; };
+    if (!chk.dataset.battBound) {
+      chk.dataset.battBound = '1';
+      const onChange = () => { syncCount(); this._updatePreview(); };
+      chk.addEventListener('change', onChange);
+      if (qtySelect) qtySelect.addEventListener('change', onChange);
     }
+    if (sync) syncCount();
   }
 
   _updatePanelCount() {
@@ -829,12 +892,10 @@ class QuoteUI {
     el.style.background = '#fef2f2';
   }
 
-  /** Retry after a transient network failure. */
+  /** Retry after a transient network failure ("נסה שוב"). */
   async reloadCatalog() {
     await this._loadCatalog();
-    this._renderExtrasUI();
-    this._renderCatalogState();
-    this._updatePreview();
+    this._afterCatalogLoad();
     if (this._catalog) EmailService?.showToast?.('הקטלוג נטען');
   }
 
@@ -1721,7 +1782,7 @@ ${url}`;
    * explicit zero.
    */
   _rebaseOntoCatalog(state, { authoring = false } = {}) {
-    if (!this._catalog) { this._pendingRebase = { state, authoring }; return; }
+    if (!this._catalog) return;   // only ever called with the catalog known (_applyExtrasFromState)
 
     const snap = state.pricingSnapshot;
     const sourceItems = snap && Array.isArray(snap.items)
@@ -1841,7 +1902,6 @@ ${url}`;
     // A quote saved before the field existed stated the default — show exactly that.
     set('panelUsdPerW', typeof UpgradePricing !== 'undefined' ? String(UpgradePricing.panelUsdPerWOf(s)) : s.panelUsdW);
     set('meterPanelPrice', s.meterP);
-    set('evModel', s.evM);
     set('clientEmail', s.email);
     // Store email for client-side use (e.g. post-sign)
     this._clientEmail = s.email || '';
@@ -1859,27 +1919,15 @@ ${url}`;
     radio('roof', s.roof);
     radio('planRadio', s.plan);
     this._restoreInverter(s);
-    // extras — restore, then REBASE onto the current catalog. _restoreExtrasState only replays the
-    // saved selections onto whatever checkboxes exist; _rebaseOntoCatalog is what decides which of
-    // them the current catalog still offers and leaves out the ones it does not. (If the catalog is
-    // still loading, the rebase is queued and runs when init()'s load resolves.)
-    // ORDER MATTERS. The quote-local items go into the model FIRST, because _renderExtrasUI()
-    // rebuilds the whole extras block from it — including their rows — and would otherwise discard
-    // whatever was replayed onto the old DOM. Only then are the CATALOG selections replayed onto
-    // the fresh checkboxes.
-    //
+    // The quote-local items go into the model first: the extras rows are rebuilt from it.
     // `_loadingAsDuplicate` is set by the duplicate path, which deliberately drops the ids so the
     // new quote mints its own: a quote-local id names a line in ONE deal.
     //
     // A duplicate is a NEW draft, so only it reads a stored 0 as the seller's explicit ₪0. Every
     // other load (the #q= client view) is a historical read and keeps the historical price rule.
     const authoring = !!this._loadingAsDuplicate;
-    const migrated = this._migrateOldExtrasState(s, { authoring });
     this._restoreQuoteLocalItems(s.quoteLocalItems, !this._loadingAsDuplicate);
-    this._renderExtrasUI();
-    this._restoreExtrasState(migrated, { authoring });
-    this._rebaseOntoCatalog(s, { authoring });
-    this._restoreDealState(s);
+    this._applyExtrasFromState(s, { authoring });
     // Store digital signature preference for client mode
     this._digitalSigPref = s.digSig !== undefined ? s.digSig : true;
     // Tariff override — legacy payloads (no tariffOverride) → auto
@@ -1893,6 +1941,28 @@ ${url}`;
     } else {
       this._tariffState = { mode: 'auto', manualAgPerKwh: null, manualSetAtAcKW: null };
     }
+  }
+
+  /**
+   * Everything the extras rows carry for a loaded quote: selections and prices (then REBASED onto
+   * the current catalog), gifts, the battery quantity, the EV model. The rows exist only once the
+   * catalog is known, so until then the quote is held and applied by _afterCatalogLoad() — with the
+   * `authoring` flag it was loaded with, because the duplicate flag is cleared as soon as the
+   * duplicate call returns.
+   */
+  _applyExtrasFromState(s, { authoring = false } = {}) {
+    if (!this._catalog) { this._pendingExtras = { state: s, authoring }; this._renderExtrasUI({ fresh: true }); return; }
+    this._pendingExtras = null;
+    this._renderExtrasUI({ fresh: true });
+    this._restoreExtrasState(this._migrateOldExtrasState(s, { authoring }), { authoring });
+    this._rebaseOntoCatalog(s, { authoring });
+    this._restoreDealState(s);
+    this._setBatteryQuantity(s.batt);
+    const ev = document.getElementById('evModel');
+    if (ev && s.evM !== undefined) ev.value = s.evM;
+    // A new draft takes its battery count from its rows; a historical read keeps the stored count.
+    if (authoring) this._bindBatteryRow({ sync: true });
+    else { const battEl = document.getElementById('batteries'); if (battEl && s.batt !== undefined) battEl.value = s.batt; }
   }
 
   _tryLoadFromUrl() {
